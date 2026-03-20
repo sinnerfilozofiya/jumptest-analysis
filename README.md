@@ -1,83 +1,133 @@
-test
-# CMJ Force Plate Analysis
+# Jump Test Analysis
 
-Analyze counter-movement jump (CMJ) force plate exports: detect events (movement onset, take-off, landing), phases, key points (P1/P2), and compute physics-based metrics (jump height, peak power, RFD, phase impulses). This codebase is designed to be used **as a service** from your API: you send raw force data (or a path to a JSON file), and get back a structured analysis payload suitable for your frontend or other consumers.
+Force-plate analysis toolkit for vertical jump testing, built around an engineer-friendly pipeline for detecting events, segmenting movement phases, computing biomechanics metrics, and exporting explainable results for APIs and visualization tools.
 
-## Using this codebase as a service in your API
+At a high level, this repository takes raw vertical ground reaction force (vGRF) data from force plates and turns it into structured outputs for three common jump-test families:
 
-You can run the full analysis pipeline in code and return the result as JSON (e.g. from a FastAPI/Flask endpoint). **No files or images are written** when using the API entry point below.
+- Countermovement Jump (`CMJ`)
+- Drop Jump (`DJ`)
+- Squat Jump (`SJ`)
 
-### Recommended: in-memory API entry point (no file I/O or plots)
+![CMJ Force Plate — Phase & Key Point Viewer](showcase.png)
 
-Use `run_analysis(data)` with an in-memory dict. Input can use `"force"` or `"total_force"`; other required keys: `athlete_id`, `test_type`, `test_duration`, `left_force`, `right_force`.
+## Background: What These Jump Tests Measure
 
-```python
-from src import run_analysis
+For readers who want the sports-science context first:
 
-# data = request.get_json()  # or build dict from your API payload
-data = {
-    "athlete_id": "...",
-    "test_type": "CMJ",
-    "test_duration": 2.5,
-    "total_force": [...],   # or "force"
-    "left_force": [...],
-    "right_force": [...],
-}
-payload = run_analysis(data)
-# payload is the full visualization dict (phases, key_points, metrics, analysis). Return as JSON.
-```
+- [Vertical jump overview (Wikipedia)](https://en.wikipedia.org/wiki/Vertical_jump)
+- [Countermovement jump overview and monitoring use case (PubMed meta-analysis)](https://pubmed.ncbi.nlm.nih.gov/27663764/)
+- [Drop jump / Reactive Strength Index context (PubMed)](https://pubmed.ncbi.nlm.nih.gov/25394213/)
+- [Drop jump performance validity against force plate measures (PubMed)](https://pubmed.ncbi.nlm.nih.gov/29589412/)
 
-Alternatively, load from a dict with `load_trial_from_dict(data)` then run the pipeline yourself (see below).
+In practice:
 
-### Manual pipeline (file or dict)
+- `CMJ` is used to assess jump performance, neuromuscular status, and force-time strategy during a countermovement.
+- `SJ` isolates concentric intent more cleanly by removing the preparatory dip.
+- `DJ` is commonly used for reactive strength and stretch-shortening-cycle assessment, especially through contact-time and RSI-style metrics.
 
-```python
-from pathlib import Path
-from src.data import load_trial
-from src.detect import compute_baseline, detect_events, compute_phases, validate_trial
-from src.physics import compute_kinematics, compute_metrics, compute_asymmetry
-from src.export_viz import build_visualization_payload
+## Why This Project Exists
 
-# Load raw CMJ JSON (path or dict with force, left_force, right_force, sample_count, etc.)
-trial = load_trial(Path("path/to/cmj_raw.json"))
+This project sits at the intersection of biomechanics and software engineering. The goal is not just to "calculate jump height," but to build a reusable analysis system that:
 
-baseline = compute_baseline(trial)
-bodyweight = baseline.bodyweight_N
-events = detect_events(trial, bodyweight=bodyweight)
-events = compute_phases(trial, events, baseline.velocity_zero_index)
-validity = validate_trial(trial, events, bodyweight=bodyweight)
-velocity = compute_kinematics(trial, bodyweight=bodyweight)
-metrics = compute_metrics(trial, events, bodyweight=bodyweight, velocity=velocity)
-metrics.update(compute_asymmetry(trial, events, bodyweight=bodyweight, metrics=metrics))
+- accepts raw force-plate exports or in-memory payloads,
+- detects meaningful biomechanical events robustly from noisy real-world data,
+- computes physics-based metrics from those detections,
+- packages results into a consistent JSON contract for downstream apps,
+- supports debugging and interpretation through visualization and explainable outputs.
 
-payload = build_visualization_payload(trial, events, bodyweight, metrics, validity)
+That design makes the repo useful both as an analysis engine and as a portfolio example of applied engineering in signal processing, numerical computing, API-oriented backend design, and domain-specific algorithm development.
 
-# payload is a dict you can return from your API (e.g. return payload or json.dumps(payload))
-# It includes:
-#   - athlete_id, test_type, bodyweight_N, validity, time_s, force_N, left_force_N, right_force_N
-#   - phases: list of { name, start_time_s, end_time_s, duration_s, ... }
-#   - key_points: list of { name, index, time_s, value_N, ... }
-#   - metrics: flat dict of metric key → value
-#   - analysis: { phases, key_points, metrics } with each entry as { value, explanation } for UI/API
-```
+## Engineering Highlights
 
-**Response shape your API can rely on:**
+- Modular analysis architecture: data loading, detection, kinematics, metrics, export, and visualization are separated into focused modules under [`src/`](/Users/macbyte/Desktop/jumptest-analysis/src).
+- Single API-style entry point: [`src/run_analysis.py`](/Users/macbyte/Desktop/jumptest-analysis/src/run_analysis.py) dispatches by `test_type` and returns a unified payload shape across `CMJ`, `DJ`, and `SJ`.
+- Typed domain models: dataclasses in [`src/data/types.py`](/Users/macbyte/Desktop/jumptest-analysis/src/data/types.py) give the pipeline explicit structures for trials, events, and validity state.
+- Robust detection logic: event detection uses sustained-threshold rules, morphology-aware peak/valley logic, and phase-aware validation rather than naive single-sample thresholding.
+- Physics-based computation: metrics are derived from force, impulse, velocity, displacement, RFD, and bodyweight-normalized quantities instead of relying only on simple summary statistics.
+- Explainable output contract: the exported payload includes both raw values and human-readable explanations via [`src/analysis_response.py`](/Users/macbyte/Desktop/jumptest-analysis/src/analysis_response.py).
+- Tooling around the core pipeline: this repo includes CLI workflows, JSON export, a browser viewer, batch processing scripts, and synced video rendering for analysis/debugging.
+- Research-to-code translation: the codebase captures domain rules such as contact timing, take-off/landing thresholds, structural peak logic, and classification heuristics in configurable, inspectable Python modules.
 
-- **`phases`**: array of phase objects with `name`, `start_time_s`, `end_time_s`, `duration_s`, and indices.
-- **`key_points`**: array of key points with `name`, `index`, `time_s`, `value_N`.
-- **`metrics`**: flat dictionary of metric names to numeric values (e.g. `jump_height_impulse_m`, `flight_time_s`).
-- **`analysis`**: structured block for UI and tooltips; each of `phases`, `key_points`, and `metrics` is a keyed object where each key maps to `{ "value": ..., "explanation": "..." }`. Use `analysis.phase_order` and `analysis.key_point_order` for display order.
+## How The System Works
 
-Configurable detection (e.g. take-off/landing thresholds, P1/P2 separation) is in **`src/config.py`** and can be overridden when calling `detect_events` or the peak detector. See **Code layout** below for module roles.
+The core pipeline is:
 
-If your API receives CMJ data as JSON in the request body, use `run_analysis(request_body)` or `load_trial_from_dict(request_body)` (accepts `force` or `total_force`; `sample_count` is optional and derived from the force array length).
+1. Load raw trial data from JSON or an in-memory dict.
+2. Estimate baseline bodyweight and sample rate.
+3. Detect biomechanical events from the force-time signal.
+4. Derive phase boundaries from those events.
+5. Compute kinematics and performance metrics.
+6. Build a normalized visualization/API payload with phases, key points, metrics, validity flags, and explanations.
 
-## Data format
+That flow is implemented most directly in [`src/run_analysis.py`](/Users/macbyte/Desktop/jumptest-analysis/src/run_analysis.py).
 
-Raw JSON files in `saved_raw_data/` with:
+### Test-specific logic
 
-- `athlete_id`, `test_type`, `test_duration` (s), `sample_count`
-- `force`, `left_force`, `right_force`: arrays of vertical force in newtons
+- `CMJ`: detects movement onset, minimum force, eccentric end, velocity-zero transition, take-off, and landing; computes jump height, power, RFD, impulses, displacement, and asymmetry metrics.
+- `DJ`: detects contact episodes, drop landing, peak impact, contact through point, start of concentric, peak drive-off, take-off, second landing, and landing peak; computes contact-time, RSI, braking/propulsive metrics, and reactive classification.
+- `SJ`: detects quiet standing, contraction onset, optional countermovement contamination, peak force, take-off, landing, and landing peak; computes concentric-force metrics and classifies execution quality.
+
+## Repository Map
+
+### Core analysis code
+
+- [`src/data/load.py`](/Users/macbyte/Desktop/jumptest-analysis/src/data/load.py): tolerant loaders for raw JSON and in-memory request payloads.
+- [`src/data/types.py`](/Users/macbyte/Desktop/jumptest-analysis/src/data/types.py): typed dataclasses for trials, events, phases, and validity.
+- [`src/detect/`](/Users/macbyte/Desktop/jumptest-analysis/src/detect): event detection, baseline estimation, validity checks, and test-specific logic.
+- [`src/physics/`](/Users/macbyte/Desktop/jumptest-analysis/src/physics): kinematics, metrics, and left/right asymmetry calculations.
+- [`src/export_viz.py`](/Users/macbyte/Desktop/jumptest-analysis/src/export_viz.py): builds the JSON payload used by the viewer and by API consumers.
+- [`src/analysis_response.py`](/Users/macbyte/Desktop/jumptest-analysis/src/analysis_response.py): attaches explanations and display ordering to outputs.
+- [`src/config.py`](/Users/macbyte/Desktop/jumptest-analysis/src/config.py): configurable thresholds and detection settings.
+
+### Scripts and tooling
+
+- [`script/main.py`](/Users/macbyte/Desktop/jumptest-analysis/script/main.py): main `CMJ` CLI workflow.
+- [`script/export_dj_viz.py`](/Users/macbyte/Desktop/jumptest-analysis/script/export_dj_viz.py): batch export for `DJ` trials.
+- [`script/export_sj_viz.py`](/Users/macbyte/Desktop/jumptest-analysis/script/export_sj_viz.py): batch export for `SJ` trials.
+- [`script/serve_viewer.py`](/Users/macbyte/Desktop/jumptest-analysis/script/serve_viewer.py): local HTTP server for browsing generated viewer JSON.
+- [`script/render_sync_video.py`](/Users/macbyte/Desktop/jumptest-analysis/script/render_sync_video.py): renders synchronized video + force-chart output.
+
+### Supporting assets
+
+- [`web/viewer.html`](/Users/macbyte/Desktop/jumptest-analysis/web/viewer.html): standalone visualization UI for exported trials.
+- [`docs/DETECTION_AND_METRICS.md`](/Users/macbyte/Desktop/jumptest-analysis/docs/DETECTION_AND_METRICS.md): detailed `CMJ` detection and metric definitions.
+- [`docs/DROP_JUMP_ANALYSIS.md`](/Users/macbyte/Desktop/jumptest-analysis/docs/DROP_JUMP_ANALYSIS.md): overview of the `DJ` pipeline and outputs.
+- [`docs/DROP_JUMP_DETECTION_ALGORITHM.md`](/Users/macbyte/Desktop/jumptest-analysis/docs/DROP_JUMP_DETECTION_ALGORITHM.md): deeper algorithm notes for `DJ`.
+- [`docs/SQUAT_JUMP_METRICS_AND_STATISTICS.md`](/Users/macbyte/Desktop/jumptest-analysis/docs/SQUAT_JUMP_METRICS_AND_STATISTICS.md): squat-jump metrics and interpretation.
+
+## Input Data Contract
+
+The pipeline expects JSON exports containing:
+
+- `athlete_id` or `name`
+- `test_type`
+- `test_duration`
+- `force` or `total_force`
+- `left_force`
+- `right_force`
+- optional `sample_count`
+
+The loader is intentionally tolerant:
+
+- `force` and `total_force` are both accepted.
+- `sample_count` is inferred if missing.
+- arrays are trimmed to a consistent minimum length when needed.
+
+This behavior is implemented in [`src/data/load.py`](/Users/macbyte/Desktop/jumptest-analysis/src/data/load.py), which reflects a backend-focused design: the code is written to absorb imperfect payloads without making integration fragile.
+
+## Output Contract
+
+Each analysis returns a structured payload containing:
+
+- `time_s`, `force_N`, `left_force_N`, `right_force_N`
+- `phases`
+- `key_points`
+- `events`
+- `metrics`
+- `validity`
+- `analysis`
+
+The `analysis` block is especially useful for frontend or product integration because it maps phases, key points, and metrics to `{ value, explanation }`, which makes the output easier to display, annotate, and debug.
 
 ## Setup
 
@@ -86,130 +136,102 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-## Run
+## Run The Project
 
-From the project root (so `src` is importable):
-
-```bash
-PYTHONPATH=. .venv/bin/python script/main.py [FILE]
-```
-
-- **FILE**: path to a CMJ JSON file. If omitted, uses the first file in `saved_raw_data/`.
-- **--no-plot**: print metrics only, do not open or save a plot.
-- **--save PATH**: save the force chart to an image file (uses non-interactive backend; no window opens).
-- **--filter HZ**: low-pass filter force at HZ (e.g. 50 or 100) before event detection.
-- **--take-off-threshold N**: force (N) below which take-off is detected (default: max(20, 5% BW)).
-- **--landing-threshold N**: force (N) for landing detection (default: 200).
-- **--onset-below-bw FRAC**: movement onset when force &lt; (1 - FRAC)×BW (default: 0.05).
-
-Example:
+### 1. Run the main CMJ CLI
 
 ```bash
-PYTHONPATH=. .venv/bin/python script/main.py saved_raw_data/jump_test_export_2026-02-06T12-44-30.json --save chart.png
+PYTHONPATH=. .venv/bin/python script/main.py path/to/trial.json --export output/cmj_viz.json
 ```
 
-## Output
+Useful options:
 
-- **Console**: bodyweight, mass, event indices, and metrics (jump height impulse/flight, flight time, peak power, peak RFD, P1/P2 peaks, phase impulses and times).
-- **Chart** (if not `--no-plot`): one time-series plot with total force, left force, right force, optional bodyweight line and vertical lines at detected events.
+- `--no-plot`
+- `--save chart.png`
+- `--filter 50`
+- `--take-off-threshold <N>`
+- `--landing-threshold <N>`
+- `--onset-below-bw <fraction>`
 
-## Web chart viewer (phases and key points)
-
-Export a single JSON for the detailed JavaScript viewer, then open the viewer in a browser:
+### 2. Export all drop-jump trials
 
 ```bash
-PYTHONPATH=. .venv/bin/python script/main.py saved_raw_data/saved1.json --no-plot --export output/cmj_viz.json
+PYTHONPATH=. .venv/bin/python script/export_dj_viz.py saved_raw_data/dj-data
 ```
 
-Open `web/viewer.html` in a browser and use **Load visualization JSON** to select `output/cmj_viz.json`. The viewer shows:
-
-- **Phases**: Quiet, Eccentric (Unloading, Braking), Concentric, Flight, Landing — as shaded regions on the force curve.
-- **Key points**: Start of movement, Minimum force (eccentric end), Max RFD, P1 peak, P2 peak, Take-off, Landing — as vertical lines with labels.
-- **Bodyweight** as a horizontal dashed line.
-- **Total, left, and right force** vs time.
-- Side panels listing phase time ranges and key point times/values.
-
-## Drop jump analysis
-
-The same viewer can display **drop jump (DJ)** trials. DJ analysis detects **eight key points** (drop landing, peak impact, contact through point, start of concentric, peak drive-off, take-off, flight land, peak landing force) using a **three-peak + one-valley** model over the contact phase, then computes **metrics** (contact time, flight time, jump height, RSI, braking/propulsive impulse and RFD, peak forces, phase durations) and **classification** (high reactive vs low reactive) from the curve shape and time spacing of the points.
-
-**Run DJ export (batch):**
+### 3. Export all squat-jump trials
 
 ```bash
-PYTHONPATH=. python3 script/export_dj_viz.py [path_to_dj_json_dir]
+PYTHONPATH=. .venv/bin/python script/export_sj_viz.py saved_raw_data/sj-data
 ```
 
-- Default input: `saved_raw_data/dj-data/` (all `*.json` with `test_type` DJ).
-- Output: `output/<stem>_viz.json` per file and `output/dj_detection_results.json` (summary of all trials).
-
-Open `web/viewer.html` and load any `*_viz.json` to see phases, key points, and metrics.
-
-**Documentation:**
-
-- **[docs/DROP_JUMP_ANALYSIS.md](docs/DROP_JUMP_ANALYSIS.md)** – Overview: what the pipeline does, how points are detected (episodes → contact start → take-off → three peaks + CTP → second landing), how classification and metrics work, how to run the analysis (export script vs in code), and where the code lives.
-- **[docs/DROP_JUMP_DETECTION_ALGORITHM.md](docs/DROP_JUMP_DETECTION_ALGORITHM.md)** – Detailed algorithm: thresholds, validation windows, and constants for each key point and phase.
-
-## Video–Data Sync Visualizer
-
-A separate visualizer that plays a jump-test video in sync with the force chart: as the video plays, a playhead on the chart shows the current time. Click on the chart to seek the video.
-
-From the project root:
+### 4. Open the viewer locally
 
 ```bash
-python script/video_sync_visualizer.py --video saved_raw_data/How\ To\ Counter\ Movement\ Jump.mp4 --data saved_raw_data/saved1.json
+PYTHONPATH=. .venv/bin/python script/serve_viewer.py --port 8000
 ```
 
-- **--video, -v**: path to the jump test video.
-- **--data, -d**: path to the CMJ JSON data file.
-- **--offset, -o**: video time offset in seconds (data t=0 corresponds to video at this time; default 0).
-- **--no-open**: start the server only; do not open the browser.
+Then open [http://localhost:8000](http://localhost:8000).
 
-The script starts a local HTTP server and opens the visualizer in your browser. Video and chart stay in sync; you can click on the chart to jump the video to that time.
+## Using It As A Backend / API Component
 
-To **save the result as a video file** (MP4) instead of viewing in the browser:
+The cleanest integration point is [`src/run_analysis.py`](/Users/macbyte/Desktop/jumptest-analysis/src/run_analysis.py):
 
-```bash
-python script/render_sync_video.py --video "saved_raw_data/How To Counter Movement Jump.mp4" --data saved_raw_data/saved1.json --output output/synced.mp4
+```python
+from src.run_analysis import run_analysis
+
+payload = run_analysis({
+    "athlete_id": "example-athlete",
+    "test_type": "DJ",
+    "test_duration": 2.5,
+    "total_force": [...],
+    "left_force": [...],
+    "right_force": [...],
+})
 ```
 
-- **--output, -o**: output video path (default: input video name with `_synced` suffix).
-- **--chart-height**: height of the chart panel in pixels (default: 280).
-- **--offset**: video time (s) that corresponds to data t=0 (simple sync when not using onset/landing).
-- **--onset-video** and **--landing-video**: video times (s) when movement onset and landing happen; when both are given, the script uses detected onset/landing in the data to build a two-point linear sync for perfect alignment.
+This returns a ready-to-serve JSON-like dict and avoids file I/O, which is exactly the kind of interface you want when connecting force-plate hardware or analysis services to a web or mobile application.
 
-Example (two-point sync): if onset in the video is at 0.5 s and landing at 2.8 s:
-`python script/render_sync_video.py -v video.mp4 -d data.json -o out.mp4 --onset-video 0.5 --landing-video 2.8`
+## Visualization and Debugging
 
-The output video stacks the source video and the force chart; a playhead moves in sync with the footage. Audio from the source video is preserved.
+One of the strongest engineering aspects of this repo is that the analysis does not stop at metric computation. It also provides tooling for inspection:
 
-## Code layout
+- JSON exports for browser-based review
+- phase shading and key-point overlays in the viewer
+- comparison-friendly payloads
+- synced video rendering for force-data verification
 
-- **src/data**: load JSON, validate, build time vector (`load.py`, `types.py`).
-- **src/config**: default thresholds and options (`CMJConfig`); tune for your API (e.g. `min_p1_p2_separation_ms`, take-off/landing thresholds).
-- **src/detect**: bodyweight/mass (`baseline.py`), take-off/landing/onset (`events.py`), eccentric end and v=0 (`phases.py`), P1/P2 detection (`structural_peaks.py`), trial validity (`validity.py`). **Drop jump:** `drop_jump.py` (contact episodes, drop landing, take-off, three-peak + CTP detection, metrics, high/low reactive classification).
-- **src/physics**: COM velocity from force (`kinematics.py`), jump height, power, RFD, phase impulses, P1/P2 (`metrics.py`), left/right asymmetry (`asymmetry.py`).
-- **src/analysis_response**: builds the `analysis` block (phases, key_points, metrics as key → `{ value, explanation }`) for API and UI.
-- **src/export_viz**: builds the full visualization payload (time, force, phases, key_points, metrics, events, analysis); used by the CLI export and by your service.
-- **src/signal**: optional low-pass filter (`filter.py`) for robustness.
-- **src/viz**: single chart of force traces and event lines (`chart.py`).
-- **script/main.py**: CLI entry point (load → baseline → events → phases → metrics → plot/export). Use the same sequence in your API service.
-- **web/viewer.html**: standalone viewer for exported JSON (phases, key points, metrics, comparison of two trials).
-- **script/video_sync_visualizer.py**: launches the video–data sync visualizer (serves `visualizer/index.html` and opens in browser).
-- **script/render_sync_video.py**: renders the same video+chart composite to an MP4 file (no browser).
-- **visualizer/index.html**: single-page app: video player + force chart with synced playhead; chart click seeks video.
+That is valuable in real engineering settings because signal-processing systems are hard to trust if they cannot be visualized and debugged against the underlying waveform.
 
-## Documentation for expert review
+## Software Engineering Skills Demonstrated
 
-**[docs/DETECTION_AND_METRICS.md](docs/DETECTION_AND_METRICS.md)** describes in detail:
-- Every **point** detected (take-off, landing, movement onset, eccentric end, velocity zero): definitions, algorithms, and thresholds.
-- Every **phase** (unweighting, braking, propulsion, flight, landing): how boundaries are derived.
-- All **physics formulas** (kinematics, jump height, power, RFD, phase impulses).
-- Optional low-pass filter and what is not implemented.
+This project showcases practical engineering skills in:
 
-Use this document when asking a biomechanics/sports science reviewer what is correct, what to add, or what is missing.
+- numerical computing with `NumPy` and `SciPy`
+- signal-processing-oriented algorithm design
+- thresholding and morphology-based event detection
+- clean pipeline decomposition and separation of concerns
+- API-first backend design
+- typed Python data modeling with dataclasses
+- explainable analytics output design
+- domain-driven module organization
+- CLI and visualization tooling for developer workflows
+- translating biomechanics concepts into reproducible software logic
 
-## References
+## Suggested Reading Order For Engineers
 
-- Event thresholds (e.g. 20 N take-off, 200 N landing): Qualisys Appendix C.
-- Jump height: impulse–momentum and flight-time formulas (BMC Vertical Jump notebook; systematic review on CMJ height methods).
-- Phases: weighing, unweighting, braking, propulsion, flight, landing (CMJ force–time curve literature).
+If you are reviewing the repo as an engineer, this order gives the fastest understanding:
+
+1. [`src/run_analysis.py`](/Users/macbyte/Desktop/jumptest-analysis/src/run_analysis.py)
+2. [`src/data/load.py`](/Users/macbyte/Desktop/jumptest-analysis/src/data/load.py)
+3. [`src/detect/`](/Users/macbyte/Desktop/jumptest-analysis/src/detect)
+4. [`src/physics/metrics.py`](/Users/macbyte/Desktop/jumptest-analysis/src/physics/metrics.py)
+5. [`src/export_viz.py`](/Users/macbyte/Desktop/jumptest-analysis/src/export_viz.py)
+6. [`web/viewer.html`](/Users/macbyte/Desktop/jumptest-analysis/web/viewer.html)
+7. [`docs/DETECTION_AND_METRICS.md`](/Users/macbyte/Desktop/jumptest-analysis/docs/DETECTION_AND_METRICS.md)
+
+## Notes
+
+- The repo currently contains sample raw data and generated output under [`saved_raw_data/`](/Users/macbyte/Desktop/jumptest-analysis/saved_raw_data) and [`output/`](/Users/macbyte/Desktop/jumptest-analysis/output).
+- The main CLI path is centered on `CMJ`, while `DJ` and `SJ` are exported through dedicated scripts and all three are supported through the in-memory API entry point.
+- The existing documentation in `docs/` goes deeper into the biomechanics details; this README is intended to make the repository easy to understand quickly for engineering reviewers, recruiters, collaborators, or portfolio visitors.
